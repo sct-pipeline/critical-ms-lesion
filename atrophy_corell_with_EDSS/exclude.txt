@@ -1,0 +1,5 @@
+# Scans excluded from the analysis (one filename per line, '#' for comments).
+# Passed to the scripts with --exclude exclude.txt
+# Copied from acute_atrophy_9_subjects/data_preprocessing/create_include_json.py (scans_to_remove)
+sub-007_ses-20250318_acq-axLumb_run-02_T1w.nii.gz
+sub-007_ses-20250318_acq-axLumb_run-02_T2w.nii.gz
