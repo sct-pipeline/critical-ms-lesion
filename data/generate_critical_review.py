@@ -2,9 +2,10 @@
 Build a visual review to pick, for each subject, one reference axial T2w image showing the critical lesion.
 
 For each subject, a PNG shows one numbered row per candidate image (critical level covered by the predicted discs:
-contains = yes/partial in the CSV of find_critical_level_in_ax_t2w.py) and one column per slice (superior -> inferior),
+contains = yes/partial in the CSV of find_critical_level_in_ax_t2w.py) showing the slices of the critical vertebral
+level(s) +/- 3 slices (superior -> inferior),
 cropped around the predicted spinal cord (radiological view: patient right on the left), with:
-    - predicted lesions in red
+    - predicted lesions as a thin red contour
     - the disc label above the slice where it is (e.g. "C4" = top of C4)
     - slice numbers of the critical vertebral level(s) in orange
 index.html shows every PNG with one choice per row. Selections are kept in the browser, and
@@ -25,7 +26,9 @@ import nibabel as nib
 import numpy as np
 import pandas as pd
 
-CROP_MM = 60
+CROP_MM = 30
+MARGIN = 3  # slices shown above and below the critical zone
+SLICE_INCH = 3  # displayed size of one slice (300 px at dpi 100)
 NAMES = {**{i: f"C{i}" for i in range(1, 8)}, **{i + 7: f"T{i}" for i in range(1, 13)}, **{i + 19: f"L{i}" for i in range(1, 6)}}
 vertebra = lambda lvl: int(lvl[1:]) + (7 if lvl[0] == "T" else 0)
 
@@ -54,7 +57,8 @@ def load_row(image, levels):
     for v in map(vertebra, levels):
         if v in dz or v + 1 in dz:
             crit |= set(range(dz.get(v, 0), dz.get(v + 1, nz - 1) + 1))
-    return crop(data), crop(lesion), dz, crit
+    zs = range(max(min(crit) - MARGIN, 0), min(max(crit) + MARGIN, nz - 1) + 1)
+    return crop(data), crop(lesion), dz, crit, zs
 
 
 df = pd.read_csv(args.input)
@@ -68,27 +72,26 @@ for sub, g in df.groupby("subject"):
         continue
     print(sub)
     rows = [load_row(img, levels) for img in g.image]
-    n = max(r[0].shape[2] for r in rows)
-    fig, axes = plt.subplots(len(rows), n, figsize=(n * 0.9, len(rows) * 1.1), squeeze=False)
-    for i, (img, lesion, dz, crit) in enumerate(rows):
-        vmin, vmax = np.percentile(img, [1, 99])
-        for z, ax in enumerate(axes[i]):
+    n = max(len(r[4]) for r in rows)
+    fig, axes = plt.subplots(len(rows), n, figsize=(n * SLICE_INCH, len(rows) * SLICE_INCH * 1.15), squeeze=False)
+    for i, (img, lesion, dz, crit, zs) in enumerate(rows):
+        vmin, vmax = np.percentile(img[:, :, zs], [1, 99])
+        for ax in axes[i]:
             ax.axis("off")
-            if z >= img.shape[2]:
-                continue
+        for z, ax in zip(zs, axes[i]):
             ax.imshow(img[:, :, z].T, cmap="gray", origin="lower", vmin=vmin, vmax=vmax)
             if lesion[:, :, z].any():
-                ax.contour(lesion[:, :, z].T, levels=[0.5], colors="red", linewidths=0.6)
+                ax.contour(lesion[:, :, z].T, levels=[0.5], colors="red", linewidths=0.8)
             disc = " ".join(NAMES.get(v, str(v)) for v, d in dz.items() if d == z)
-            ax.set_title(f"{img.shape[2] - 1 - z} {disc}", fontsize=6, color="darkorange" if z in crit else "black")
-        axes[i, 0].text(-0.15, 0.5, str(i + 1), transform=axes[i, 0].transAxes, ha="right", va="center", fontsize=14, weight="bold")
-    fig.suptitle(f"{sub} - critical: {', '.join(levels)} - R on the left", fontsize=10)
+            ax.set_title(f"{img.shape[2] - 1 - z} {disc}", fontsize=16, color="darkorange" if z in crit else "black")
+        axes[i, 0].text(-0.15, 0.5, str(i + 1), transform=axes[i, 0].transAxes, ha="right", va="center", fontsize=28, weight="bold")
+    fig.suptitle(f"{sub} - critical: {', '.join(levels)} - R on the left", fontsize=20)
     fig.savefig(out / f"{sub}.png", dpi=100, bbox_inches="tight")
     plt.close(fig)
 
 html = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Critical lesion reference images</title><style>
 body{font-family:sans-serif;margin:20px} section{border-top:1px solid #ccc;padding:10px 0}
-img{max-width:100%} label{display:block;margin:2px 0} #bar{position:sticky;top:0;background:#fff;padding:8px 0}
+.fig{overflow-x:auto} .fig img{max-width:none} label{display:block;margin:2px 0} #bar{position:sticky;top:0;background:#fff;padding:8px 0}
 </style></head><body><div id="bar"><button onclick="save()">Download selection</button> <span id="count"></span></div>
 <div id="list"></div><script>
 const S = __SUBJECTS__;
@@ -98,7 +101,7 @@ for (const s of S) {
   const opts = ["", ...s.images].map((im, i) => `<label><input type="radio" name="${s.subject}" value="${im}" ${im === sel ? "checked" : ""}
     onchange="localStorage.setItem('ref_${s.subject}', this.value); count()"> ${i ? i + ". " + im : "none"}</label>`).join("");
   list.insertAdjacentHTML("beforeend", `<section><h3>${s.subject} - critical: ${s.levels} ${s.region}</h3>` +
-    (s.png ? `<img src="${s.png}">${opts}` : "<p>No image covers the critical level according to the predicted discs.</p>") + "</section>");
+    (s.png ? `<div class="fig"><img src="${s.png}"></div>${opts}` : "<p>No image covers the critical level according to the predicted discs.</p>") + "</section>");
 }
 const selected = () => S.map(s => localStorage.getItem("ref_" + s.subject)).filter(Boolean);
 const count = () => document.getElementById("count").textContent = `${selected().length} / ${S.length} subjects selected`;
