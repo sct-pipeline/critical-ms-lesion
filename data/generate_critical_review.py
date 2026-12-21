@@ -47,10 +47,16 @@ def load_row(image, levels):
     sc, lesion, discs = (np.asanyarray(nib.as_closest_canonical(nib.load(f"{pred}_label-{s}.nii.gz")).dataobj)
                          for s in ["SC_seg", "lesion_seg", "discs_dlabel"])
     data, nz = im.get_fdata(), im.shape[2]
-    # Crop CROP_MM around the cord centre, flip to radiological view and superior -> inferior
-    cx, cy = np.argwhere(sc.any(2)).mean(0).astype(int) if sc.any() else np.array(im.shape[:2]) // 2
+    # Crop CROP_MM around the cord centre of each slice (nearest slice with cord if none on that slice),
+    # then flip to radiological view and superior -> inferior
     hx, hy = (CROP_MM / 2 / np.array(im.header.get_zooms()[:2])).astype(int)
-    crop = lambda a: a[max(cx - hx, 0):cx + hx, max(cy - hy, 0):cy + hy][::-1, :, ::-1]
+    cen = {z: np.argwhere(sc[:, :, z]).mean(0).astype(int) for z in range(nz) if sc[:, :, z].any()}
+    centre = lambda z: cen[min(cen, key=lambda k: abs(k - z))] if cen else np.array(im.shape[:2]) // 2
+
+    def crop(a):
+        a = np.pad(a, ((hx, hx), (hy, hy), (0, 0)))  # padded, so the window [c, c + 2h] is centred on c
+        return np.stack([a[x:x + 2 * hx, y:y + 2 * hy, z] for z, (x, y) in enumerate(map(centre, range(nz)))], -1)[::-1, :, ::-1]
+
     # Disc positions (in displayed order) and slices of the critical vertebral level(s)
     dz = {int(v): nz - 1 - int(np.argwhere(discs == v)[0][2]) for v in np.unique(discs)[1:]}
     crit = set()
