@@ -1,15 +1,15 @@
 """
-Build a visual review to pick, for each subject, one reference axial T2w image showing the critical lesion.
+Build a visual review to pick, for each critical lesion, one reference axial T2w image showing the critical lesion.
 
-For each subject, a PNG shows one numbered row per candidate image (critical level covered by the predicted discs:
+For each critical lesion, a PNG shows one numbered row per candidate image (critical level covered by the predicted discs:
 contains = yes/partial in the CSV of find_critical_level_in_ax_t2w.py) showing the slices of the critical vertebral
-level(s) +/- 3 slices (superior -> inferior),
-cropped around the predicted spinal cord (radiological view: patient right on the left), with:
+level +/- 3 slices (superior -> inferior), cropped around the predicted spinal cord (radiological view: patient right on the left), with:
     - predicted lesions as a thin red contour
     - the disc label above the slice where it is (e.g. "C4" = top of C4)
-    - slice numbers of the critical vertebral level(s) in orange
-index.html shows every PNG with one choice per row. Selections are kept in the browser, and
-"Download selection" saves reference_images.yml (FILES_SEG: one image per subject).
+    - slice numbers of the critical vertebral level in orange
+    - A/P/R/L around the first slice of each row, and the lesion location (R/L, ventral/dorsal/lateral) in the title
+index.html shows every PNG with one choice per row. "Download selection" saves reference_images.yml
+(FILES_SEG: one image per critical lesion, with its subject, lesion number, level and location).
 
 Usage:
     python generate_critical_review.py -d /path/to/ms-mayo-critical-lesions-2026 -i critical_level_coverage.csv -o /path/to/output_folder
@@ -41,7 +41,7 @@ root, out = Path(args.dataset), Path(args.output)
 out.mkdir(parents=True, exist_ok=True)
 
 
-def load_row(image, levels):
+def load_row(image, level):
     im = nib.as_closest_canonical(nib.load(root / image))
     pred = str(root / "derivatives" / "preds" / image).replace(".nii.gz", "")
     sc, lesion, discs = (np.asanyarray(nib.as_closest_canonical(nib.load(f"{pred}_label-{s}.nii.gz")).dataobj)
@@ -57,29 +57,27 @@ def load_row(image, levels):
         a = np.pad(a, ((hx, hx), (hy, hy), (0, 0)))  # padded, so the window [c, c + 2h] is centred on c
         return np.stack([a[x:x + 2 * hx, y:y + 2 * hy, z] for z, (x, y) in enumerate(map(centre, range(nz)))], -1)[::-1, :, ::-1]
 
-    # Disc positions (in displayed order) and slices of the critical vertebral level(s)
+    # Disc positions (in displayed order) and slices of the critical vertebral level
     dz = {int(v): nz - 1 - int(np.argwhere(discs == v)[0][2]) for v in np.unique(discs)[1:]}
-    crit = set()
-    for v in map(vertebra, levels):
-        if v in dz or v + 1 in dz:
-            crit |= set(range(dz.get(v, 0), dz.get(v + 1, nz - 1) + 1))
+    v = vertebra(level)
+    crit = range(dz.get(v, 0), dz.get(v + 1, nz - 1) + 1)
     zs = range(max(min(crit) - MARGIN, 0), min(max(crit) + MARGIN, nz - 1) + 1)
     return crop(data), crop(lesion), dz, crit, zs
 
 
-df = pd.read_csv(args.input)
-subjects = []
-for sub, g in df.groupby("subject"):
-    levels = g.critical_levels.iloc[0].split(";")
+df = pd.read_csv(args.input).fillna({"location": "location not specified"})
+lesions = []
+for (sub, num, level, location), g in df.groupby(["subject", "lesion", "critical_level", "location"]):
     g = g[g.contains.isin(["yes", "partial"])]
-    subjects.append({"subject": sub, "levels": ", ".join(levels), "region": g.region.iloc[0] if len(g) else "",
-                     "images": g.image.tolist(), "png": f"{sub}.png" if len(g) else ""})
+    name, title = f"{sub}_lesion-{num}", f"{sub} - lesion {num} - {level} - {location}"
+    lesions.append({"id": name, "title": title, "subject": sub, "lesion": int(num), "level": level, "location": location,
+                    "images": g.image.tolist()})
     if g.empty:
         continue
-    print(sub)
-    rows = [load_row(img, levels) for img in g.image]
+    print(title)
+    rows = [load_row(img, level) for img in g.image]
     n = max(len(r[4]) for r in rows)
-    fig, axes = plt.subplots(len(rows), n, figsize=(n * SLICE_INCH, len(rows) * SLICE_INCH * 1.15), squeeze=False)
+    fig, axes = plt.subplots(len(rows), n, figsize=(n * SLICE_INCH, len(rows) * SLICE_INCH * 1.25 + 1), squeeze=False, layout="constrained")
     for i, (img, lesion, dz, crit, zs) in enumerate(rows):
         vmin, vmax = np.percentile(img[:, :, zs], [1, 99])
         for ax in axes[i]:
@@ -89,36 +87,50 @@ for sub, g in df.groupby("subject"):
             if lesion[:, :, z].any():
                 ax.contour(lesion[:, :, z].T, levels=[0.5], colors="red", linewidths=0.8)
             disc = " ".join(NAMES.get(v, str(v)) for v, d in dz.items() if d == z)
-            ax.set_title(f"{img.shape[2] - 1 - z} {disc}", fontsize=16, color="darkorange" if z in crit else "black")
+            ax.set_title(f"{img.shape[2] - 1 - z} {disc}", fontsize=16, color="darkorange" if z in crit else "black", pad=24)
+        for x, y, t, ha, va in [(0.5, 1.01, "A", "center", "bottom"), (0.5, -0.01, "P", "center", "top"),
+                                (-0.02, 0.5, "R", "right", "center"), (1.02, 0.5, "L", "left", "center")]:
+            axes[i, 0].text(x, y, t, transform=axes[i, 0].transAxes, ha=ha, va=va, fontsize=16, color="blue", weight="bold")
         axes[i, 0].text(-0.15, 0.5, str(i + 1), transform=axes[i, 0].transAxes, ha="right", va="center", fontsize=28, weight="bold")
-    fig.suptitle(f"{sub} - critical: {', '.join(levels)} - R on the left", fontsize=20)
-    fig.savefig(out / f"{sub}.png", dpi=100, bbox_inches="tight")
+    fig.suptitle(title + "\n", fontsize=20, x=0.01, ha="left")
+    fig.savefig(out / f"{name}.png", dpi=100, bbox_inches="tight")
     plt.close(fig)
 
 html = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Critical lesion reference images</title><style>
 body{font-family:sans-serif;margin:20px} section{border-top:1px solid #ccc;padding:10px 0}
-.fig{overflow-x:auto} .fig img{max-width:none} label{display:block;margin:2px 0} #bar{position:sticky;top:0;background:#fff;padding:8px 0}
-</style></head><body><div id="bar"><button onclick="save()">Download selection</button> <span id="count"></span></div>
+.fig{overflow-x:auto} .fig img{max-width:none} label{display:block;margin:2px 0}
+#bar{position:sticky;top:0;background:#fff;padding:8px 0;z-index:1} #yml{width:100%;height:200px}
+</style></head><body><div id="bar"><button id="save">Download selection</button> <span id="count"></span>
+<details><summary>Show selection as text (to copy if the download is blocked)</summary><textarea id="yml" readonly></textarea></details></div>
 <div id="list"></div><script>
-const S = __SUBJECTS__;
-const list = document.getElementById("list");
-for (const s of S) {
-  const sel = localStorage.getItem("ref_" + s.subject) || "";
-  const opts = ["", ...s.images].map((im, i) => `<label><input type="radio" name="${s.subject}" value="${im}" ${im === sel ? "checked" : ""}
-    onchange="localStorage.setItem('ref_${s.subject}', this.value); count()"> ${i ? i + ". " + im : "none"}</label>`).join("");
-  list.insertAdjacentHTML("beforeend", `<section><h3>${s.subject} - critical: ${s.levels} ${s.region}</h3>` +
-    (s.png ? `<div class="fig"><img src="${s.png}"></div>${opts}` : "<p>No image covers the critical level according to the predicted discs.</p>") + "</section>");
+const L = __LESIONS__;
+const $ = id => document.getElementById(id);
+let sel = {};  // lesion id -> image; also stored in the browser when allowed, but works without
+try { sel = JSON.parse(localStorage.getItem("critical_reference")) || {}; } catch (e) {}
+$("list").innerHTML = L.map(l => `<section><h3>${l.title}</h3>` + (l.images.length ?
+  `<div class="fig"><img src="${l.id}.png"></div>` + ["", ...l.images].map((im, i) =>
+    `<label><input type="radio" name="${l.id}" value="${im}" ${im === (sel[l.id] || "") ? "checked" : ""}> ${i ? i + ". " + im : "none"}</label>`).join("")
+  : "<p>No image covers the critical level according to the predicted discs.</p>") + "</section>").join("");
+function update() {
+  const chosen = L.filter(l => l.images.includes(sel[l.id]));
+  $("count").textContent = `${chosen.length} / ${L.filter(l => l.images.length).length} lesions selected`;
+  $("yml").value = "FILES_SEG:\\n" + chosen.map(l =>
+    `- image: ${sel[l.id]}\\n  subject: ${l.subject}\\n  lesion: ${l.lesion}\\n  level: ${l.level}\\n  location: ${l.location}\\n`).join("");
 }
-const selected = () => S.map(s => localStorage.getItem("ref_" + s.subject)).filter(Boolean);
-const count = () => document.getElementById("count").textContent = `${selected().length} / ${S.length} subjects selected`;
-count();
-function save() {
-  const yml = "FILES_SEG:\\n" + selected().map(p => "- " + p).join("\\n") + "\\n";
+$("list").addEventListener("change", e => {
+  sel[e.target.name] = e.target.value;
+  update();
+  try { localStorage.setItem("critical_reference", JSON.stringify(sel)); } catch (err) {}
+});
+$("save").addEventListener("click", () => {
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([yml], {type: "text/yaml"}));
+  a.href = "data:text/yaml;charset=utf-8," + encodeURIComponent($("yml").value);
   a.download = "reference_images.yml";
+  document.body.appendChild(a);
   a.click();
-}
+  a.remove();
+});
+update();
 </script></body></html>"""
-(out / "index.html").write_text(html.replace("__SUBJECTS__", json.dumps(subjects)))
+(out / "index.html").write_text(html.replace("__LESIONS__", json.dumps(lesions)))
 print(f"Open {out / 'index.html'}")
