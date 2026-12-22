@@ -9,7 +9,8 @@ level +/- 3 slices (superior -> inferior), cropped around the predicted spinal c
     - slice numbers of the critical vertebral level in orange
     - A/P/R/L around the first slice of each row, and the lesion location (R/L, ventral/dorsal/lateral) in the title
 index.html shows every PNG with one choice per row. "Download selection" saves reference_images.yml
-(FILES_SEG: one image per critical lesion, with its subject, lesion number, level and location).
+(FILES_SEG: one image per critical lesion, with its subject, lesion number, level, location and scan quality grade:
+1 = poor, 2 = acceptable, 3 = good). Changing the selected image clears its grade.
 
 Usage:
     python generate_critical_review.py -d /path/to/ms-mayo-critical-lesions-2026 -i critical_level_coverage.csv -o /path/to/output_folder
@@ -98,27 +99,35 @@ for (sub, num, level, location), g in df.groupby(["subject", "lesion", "critical
 
 html = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Critical lesion reference images</title><style>
 body{font-family:sans-serif;margin:20px} section{border-top:1px solid #ccc;padding:10px 0}
-.fig{overflow-x:auto} .fig img{max-width:none} label{display:block;margin:2px 0}
+.fig{overflow-x:auto} .fig img{max-width:none} label{display:block;margin:2px 0} .grade{margin-top:8px} .grade label{display:inline;margin-left:12px}
 #bar{position:sticky;top:0;background:#fff;padding:8px 0;z-index:1} #yml{width:100%;height:200px}
 </style></head><body><div id="bar"><button id="save">Download selection</button> <span id="count"></span>
 <details><summary>Show selection as text (to copy if the download is blocked)</summary><textarea id="yml" readonly></textarea></details></div>
 <div id="list"></div><script>
 const L = __LESIONS__;
 const $ = id => document.getElementById(id);
-let sel = {};  // lesion id -> image; also stored in the browser when allowed, but works without
+const GRADES = {1: "poor (motion/artefacts, hard to read)", 2: "acceptable", 3: "good"};
+let sel = {};  // lesion id -> image, lesion id + "_grade" -> 1-3; also stored in the browser when allowed, but works without
 try { sel = JSON.parse(localStorage.getItem("critical_reference")) || {}; } catch (e) {}
 $("list").innerHTML = L.map(l => `<section><h3>${l.title}</h3>` + (l.images.length ?
   `<div class="fig"><img src="${l.id}.png"></div>` + ["", ...l.images].map((im, i) =>
-    `<label><input type="radio" name="${l.id}" value="${im}" ${im === (sel[l.id] || "") ? "checked" : ""}> ${i ? i + ". " + im : "none"}</label>`).join("")
+    `<label><input type="radio" name="${l.id}" value="${im}" ${im === (sel[l.id] || "") ? "checked" : ""}> ${i ? i + ". " + im : "none"}</label>`).join("") +
+    `<div class="grade"><b>Quality of the selected scan:</b>` + Object.entries(GRADES).map(([g, text]) =>
+    `<label><input type="radio" name="${l.id}_grade" value="${g}" ${g === sel[l.id + "_grade"] ? "checked" : ""}> ${g} = ${text}</label>`).join("") + "</div>"
   : "<p>No image covers the critical level according to the predicted discs.</p>") + "</section>").join("");
 function update() {
   const chosen = L.filter(l => l.images.includes(sel[l.id]));
-  $("count").textContent = `${chosen.length} / ${L.filter(l => l.images.length).length} lesions selected`;
+  $("count").textContent = `${chosen.length} / ${L.filter(l => l.images.length).length} lesions selected, ${chosen.filter(l => sel[l.id + '_grade']).length} graded`;
   $("yml").value = "FILES_SEG:\\n" + chosen.map(l =>
-    `- image: ${sel[l.id]}\\n  subject: ${l.subject}\\n  lesion: ${l.lesion}\\n  level: ${l.level}\\n  location: ${l.location}\\n`).join("");
+    `- image: ${sel[l.id]}\\n  subject: ${l.subject}\\n  lesion: ${l.lesion}\\n  level: ${l.level}\\n  location: ${l.location}\\n  grade: ${sel[l.id + "_grade"] || ""}\\n`).join("");
 }
 $("list").addEventListener("change", e => {
-  sel[e.target.name] = e.target.value;
+  const {name, value} = e.target;
+  sel[name] = value;
+  if (!name.endsWith("_grade")) {  // new image selected: its grade must be given again
+    delete sel[name + "_grade"];
+    document.getElementsByName(name + "_grade").forEach(r => r.checked = false);
+  }
   update();
   try { localStorage.setItem("critical_reference", JSON.stringify(sel)); } catch (err) {}
 });
